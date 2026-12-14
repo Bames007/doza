@@ -19,13 +19,21 @@ import {
   ChevronLeft,
   ChevronRight,
 } from "lucide-react";
-import { createUserWithEmailAndPassword } from "firebase/auth";
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  signOut,
+} from "firebase/auth";
 import { ref, set } from "firebase/database";
 import { db, auth } from "@/app/utils/firebaseConfig";
 import { UserRegistrationData, ReferralValidation, avatars } from "./type";
 import { motion, AnimatePresence } from "framer-motion";
 import { bebasNeue, poppins } from "@/app/home/doza_center/constant";
 import Link from "next/link";
+
+// ─── Auth redirect target ───────────────────────────────────────────
+// Move this to an env var (e.g. NEXT_PUBLIC_USER_LOGIN_URL) before shipping.
+const USER_LOGIN_URL = "https://users.dozamedic.com/";
 
 // ─── Custom Select ──────────────────────────────────────────────────
 
@@ -400,6 +408,35 @@ const UserRegistration: React.FC = () => {
   const [referral, setReferral] = useState<ReferralValidation | null>(null);
   const [checkingReferral, setCheckingReferral] = useState(false);
 
+  // ── Auth guard state ────────────────────────────────────────
+  // `checkingAuth` blocks the form until we know whether there's
+  // an existing session (avoids flashing the form to returning users).
+  // `registeringRef` stops the auth listener from redirecting the user
+  // mid-signup — createUserWithEmailAndPassword flips auth state.
+  const [checkingAuth, setCheckingAuth] = useState(true);
+  const registeringRef = useRef(false);
+
+  // ── Redirect already-registered / already-signed-in users ───
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      if (registeringRef.current) {
+        // We just created this account on this page — don't redirect.
+        setCheckingAuth(false);
+        return;
+      }
+      if (user) {
+        // Session persisted from a previous visit on this origin.
+        // `replace` so Back doesn't bounce them into the form again.
+        window.location.replace(USER_LOGIN_URL);
+        return;
+      }
+      // Not signed in on this origin — show the registration form.
+      setCheckingAuth(false);
+    });
+
+    return () => unsubscribe();
+  }, []);
+
   const handleInputChange = (
     field: keyof typeof formData.personalInfo,
     value: string,
@@ -535,6 +572,7 @@ const UserRegistration: React.FC = () => {
     },
     [referral, formData.personalInfo],
   );
+
   const sendEmails = useCallback(
     async (uid: string) => {
       try {
@@ -559,6 +597,9 @@ const UserRegistration: React.FC = () => {
     if (!validateForm()) return;
     setIsSubmitting(true);
     setErrors({});
+
+    // Block the auth listener from redirecting us mid-signup.
+    registeringRef.current = true;
 
     try {
       const userCredential = await createUserWithEmailAndPassword(
@@ -627,6 +668,24 @@ const UserRegistration: React.FC = () => {
       setSubmitSuccess(true);
     } catch (error: any) {
       console.error("registration error", error);
+      registeringRef.current = false;
+
+      // ── Safety net for cross-origin returning users ──────────
+      // The session on users.dozamedic.com doesn't exist on this
+      // origin, so the mount-time auth guard can't catch these.
+      // Firebase tells us the email is taken → send them to login.
+      if (error?.code === "auth/email-already-in-use") {
+        window.location.replace(`${USER_LOGIN_URL}?reason=already_registered`);
+        return;
+      }
+
+      // If the auth account was created but a later step (e.g. the
+      // RTDB write) failed, sign out so the next visit is a clean
+      // retry rather than a "signed in with no profile" dead end.
+      if (auth.currentUser) {
+        await signOut(auth).catch(() => {});
+      }
+
       setErrors({ form: error?.message || "Registration failed" });
     } finally {
       setIsSubmitting(false);
@@ -667,6 +726,25 @@ const UserRegistration: React.FC = () => {
       </span>
     );
   };
+
+  // ── Auth check gate ─────────────────────────────────────────
+  // Keeps the form hidden until we know the user isn't already
+  // signed in. If we're redirecting, the page navigates away
+  // before this is ever swapped out.
+  if (checkingAuth) {
+    return (
+      <div
+        className={`min-h-screen flex flex-col items-center justify-center gap-4 ${poppins.className}`}
+        style={{
+          background:
+            "radial-gradient(1200px 600px at 50% -10%, #d1fae5 0%, #ecfdf5 35%, #f8fafc 75%)",
+        }}
+      >
+        <Loader2 className="w-8 h-8 animate-spin text-emerald-600" />
+        <p className="text-sm text-slate-500">Checking your account…</p>
+      </div>
+    );
+  }
 
   if (submitSuccess) {
     return (
